@@ -354,14 +354,28 @@ class RequestPruner:
         self._load_model_if_needed()
         return any(name.startswith("cand_") for name in self.feature_names)
 
+    # 2026-11-24: position of each cand_ feature in the 5-value row of TripHandler._candidate_features_from_single_costs (the first four are the 2026-11-19 order)
+    _CAND_ROW_INDEX = {"cand_min_veh_to_pickup": 0, "cand_min_added_cost": 1, "cand_min_cost_ratio": 2, "cand_n_feasible_vehicles": 3, "cand_min_insertion_ratio": 4}
+
     def _cand_row(self, request_id, candidate_features: dict) -> list:
-        """2026-11-19: [cand_min_veh_to_pickup, cand_min_added_cost, cand_min_cost_ratio, cand_n_feasible_vehicles] of one request; NaN / no feasible vehicle -> TRAIN median (checkpoint) and n = 0,
-        exactly like the imputation of the training sweep (sweep_request_pruner_cand.py)."""
+        """2026-11-19: cand_ values of one request in the checkpoint's own column order; NaN / no feasible vehicle -> TRAIN median (checkpoint) and n = 0,
+        exactly like the imputation of the training sweep (sweep_request_pruner_cand.py).
+        2026-11-24: generalised from the hard-wired 4 columns to the cand_ names in the checkpoint (so the 5-feature checkpoint with cand_min_insertion_ratio works too).
+        cand_impute_values = TRAIN medians of all cand_ columns EXCEPT cand_n_feasible_vehicles, in column order (3 values for the 4-feature checkpoints = unchanged behaviour, 4 values for 5 features)."""
         imp = self.cand_impute_values
         row = candidate_features.get(request_id)
-        if row is None:
-            return [float(imp[0]), float(imp[1]), float(imp[2]), 0.0]
-        return [float(row[i]) if row[i] == row[i] else float(imp[i]) for i in range(3)] + [float(row[3])]
+        out, k = [], 0
+        for name in self.feature_names:
+            if not name.startswith("cand_"):
+                continue
+            idx = self._CAND_ROW_INDEX[name]
+            if name == "cand_n_feasible_vehicles":
+                out.append(float(row[idx]) if row is not None else 0.0)
+                continue
+            value = row[idx] if row is not None else float("nan")
+            out.append(float(value) if value == value else float(imp[k]))
+            k += 1
+        return out
 
     def _load_model_if_needed(self) -> None:
         if self.model is not None:

@@ -573,7 +573,7 @@ class TripHandler:
 
     def _candidate_features_from_single_costs(self) -> dict:
         """
-        2026-11-19: per request {request_id: [min_veh_to_pickup, min_added_cost, min_cost_ratio, n_feasible_vehicles]} over the feasible single-request trip costs, computed exactly like the
+        2026-11-19 (5th value added 2026-11-24): per request {request_id: [min_veh_to_pickup, min_added_cost, min_cost_ratio, n_feasible_vehicles, min_insertion_ratio]} over the feasible single-request trip costs, computed exactly like the
         training data (request_pruner_dataset_builder_cand._candidates_per_window from the "CandidateInsertions" log of co_base._log_candidate_insertions): veh_to_pickup =
         NetworkHandler.travel_time(plan.next_immediate_node, trip.origin), added_cost = TripCost.cost, ratio = added_cost / max(veh_to_pickup, 1.0). Requests without any feasible vehicle are absent.
         """
@@ -589,12 +589,19 @@ class TripHandler:
                 pick = float("nan")
             added = float(tc.cost)
             ratio = added / max(pick, 1.0) if pick == pick else float("nan")
-            per_req.setdefault(request_id, []).append((pick, added, ratio))
+            # 2026-11-24: 5th value cand_min_insertion_ratio = added_cost / max(veh_to_pickup + direct_time, 1.0) (user idea 2026-11-24: marginal insertion cost relative to serving the request
+            # alone from the vehicle's position). direct_time as in co_base._log_candidate_insertions (plan.direct_trip_times[0], fallback trip.cost) so training data and deployment agree.
+            direct = float(tc.plan.direct_trip_times[0]) if tc.plan.direct_trip_times else float(self.trips[tc.trip_no].cost)
+            ins_ratio = added / max(pick + direct, 1.0) if pick == pick else float("nan")
+            per_req.setdefault(request_id, []).append((pick, added, ratio, ins_ratio))
         out = {}
         for request_id, vals in per_req.items():
             picks = [v[0] for v in vals if v[0] == v[0]]
             ratios = [v[2] for v in vals if v[2] == v[2]]
-            out[request_id] = [min(picks) if picks else float("nan"), min(v[1] for v in vals), min(ratios) if ratios else float("nan"), float(len(vals))]
+            ins_ratios = [v[3] for v in vals if v[3] == v[3]]
+            # 2026-11-24: now 5 values (appended; indices 0-3 unchanged, so checkpoints with 4 cand_ features read exactly what they read before, see RequestPruner._cand_row)
+            out[request_id] = [min(picks) if picks else float("nan"), min(v[1] for v in vals), min(ratios) if ratios else float("nan"), float(len(vals)),
+                               min(ins_ratios) if ins_ratios else float("nan")]
         return out
 
     def _apply_deferred_request_pruner(self):

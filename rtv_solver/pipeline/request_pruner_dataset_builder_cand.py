@@ -40,10 +40,15 @@ from rtv_solver.structure.config import Config
 
 CAND_FEATURE_NAMES = ["cand_min_veh_to_pickup", "cand_min_added_cost", "cand_min_cost_ratio", "cand_n_feasible_vehicles"]
 PICKUP_CLIP = 1.0  # see docstring (cand_min_cost_ratio)
+# 2026-11-24: 5th vehicle-related feature (user idea 2026-11-24): marginal insertion cost relative to serving the request ALONE from the vehicle's current position,
+# cand_min_insertion_ratio = min over vehicles of added_cost / max(veh_to_pickup + direct_time, PICKUP_CLIP). Needs only single-request data (added_cost = L_new - L_old, so the old route
+# length drops out; direct_time = pickup->dropoff time of the request, logged since 2026-11-18). Appended as index 4 so that index 3 (cand_n_feasible_vehicles) stays where
+# build_sf_request_pruner_dataset_cand.py expects it. CAND_FEATURE_NAMES itself stays at 4 names: it is shared with the Li&Lim scripts, request_pruner.py, trip_handler.py and old checkpoints.
+CAND5_FEATURE_NAMES = CAND_FEATURE_NAMES + ["cand_min_insertion_ratio"]
 
 
-def _candidates_per_window(log_path: Path) -> dict[int, dict[int, list[float]]]:
-    """{window_index (= index among all 'Status' records): {request_id: [min_veh_to_pickup, min_added_cost, min_cost_ratio, n_feasible]}}"""
+def _candidates_per_window(log_path: Path, with_insertion_ratio: bool = False) -> dict[int, dict[int, list[float]]]:
+    """{window_index (= index among all 'Status' records): {request_id: [min_veh_to_pickup, min_added_cost, min_cost_ratio, n_feasible (, min_insertion_ratio if with_insertion_ratio)]}}"""
     by_window: dict[int, dict[int, list[float]]] = {}
     pending = None
     window_index = -1
@@ -71,20 +76,26 @@ def _candidates_per_window(log_path: Path) -> dict[int, dict[int, list[float]]]:
                         ratio = added / np.maximum(pick, PICKUP_CLIP)
                         out[rid] = [np.nanmin(pick) if np.isfinite(pick).any() else np.nan, float(np.min(added)),
                                     np.nanmin(ratio) if np.isfinite(ratio).any() else np.nan, float(len(cs))]
+                        if with_insertion_ratio:  # 2026-11-24: see CAND5_FEATURE_NAMES; NaN where veh_to_pickup is missing for every vehicle
+                            direct = np.array([c[ix["direct_time"]] for c in cs], dtype=float)
+                            ins_ratio = added / np.maximum(pick + direct, PICKUP_CLIP)
+                            out[rid].append(np.nanmin(ins_ratio) if np.isfinite(ins_ratio).any() else np.nan)
                     by_window[window_index] = out
                 pending = None
     return by_window
 
 
-def build_dataset_cand(bi: str, ss: str, rh_baseline_dir: Path | None = None, output_dir: Path | None = None) -> None:
+def build_dataset_cand(bi: str, ss: str, rh_baseline_dir: Path | None = None, output_dir: Path | None = None, cand5: bool = False) -> None:
+    # 2026-11-24: cand5=True adds cand_min_insertion_ratio (cand_features [n,5]) and writes to ..._c2cand5; the 4-feature ..._c2cand datasets stay untouched (same rows: base arrays are built identically).
+    cand_names = CAND5_FEATURE_NAMES if cand5 else CAND_FEATURE_NAMES
     rh_baseline_dir = rh_baseline_dir or Path(f"outputs/eval_rh_no_learning_bi{bi}_ss{ss}_c2cand")
-    output_dir = output_dir or Path(f"dataset/request_pruning_bi{bi}_ss{ss}_c2cand")
+    output_dir = output_dir or Path(f"dataset/request_pruning_bi{bi}_ss{ss}_c2cand{'5' if cand5 else ''}")
     config = Config()
     manifest = {
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "rh_baseline_dir": str(rh_baseline_dir),
         "feature_names": FEATURE_NAMES,
-        "cand_feature_names": CAND_FEATURE_NAMES,
+        "cand_feature_names": cand_names,
         "label_definition": "1.0 if the request appears in assigned_requests for that window (got a vehicle THIS window), else 0.0 (same as the base builder)",
         "normalization": "NOT applied; cand_features contain NaN (no feasible vehicle / no ILP record): impute and normalise at train time with TRAIN-split statistics only",
         "split_source": "train_models_v2.MODEL_CONFIGS['mixed_all']",
@@ -97,9 +108,9 @@ def build_dataset_cand(bi: str, ss: str, rh_baseline_dir: Path | None = None, ou
             arrays = build_instance_arrays(inst, config, rh_baseline_dir=rh_baseline_dir)
             if arrays is None:
                 continue
-            by_window = _candidates_per_window(rh_baseline_dir / inst / "rh_no_learning" / "assignment_data.jsonl")
+            by_window = _candidates_per_window(rh_baseline_dir / inst / "rh_no_learning" / "assignment_data.jsonl", with_insertion_ratio=cand5)
             n = len(arrays["node_ids"])
-            cand = np.full((n, len(CAND_FEATURE_NAMES)), np.nan, dtype=np.float32)
+            cand = np.full((n, len(cand_names)), np.nan, dtype=np.float32)
             cand[:, 3] = 0.0
             for i in range(n):
                 row = by_window.get(int(arrays["window_index"][i]), {}).get(int(arrays["node_ids"][i]))
@@ -122,5 +133,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--bi", default="40")
     ap.add_argument("--ss", default="10")
+    ap.add_argument("--cand5", action="store_true")  # 2026-11-24: see build_dataset_cand
     a = ap.parse_args()
-    build_dataset_cand(a.bi, a.ss)
+    build_dataset_cand(a.bi, a.ss, cand5=a.cand5)

@@ -27,7 +27,7 @@ import numpy as np
 
 from rtv_solver.pipeline import sweep_request_pruner as srp
 from rtv_solver.pipeline import train_request_pruner as trp
-from rtv_solver.pipeline.request_pruner_dataset_builder_cand import CAND_FEATURE_NAMES
+from rtv_solver.pipeline.request_pruner_dataset_builder_cand import CAND5_FEATURE_NAMES, CAND_FEATURE_NAMES
 
 BASE_NAMES = list(trp.DEPLOYABLE_FEATURE_NAMES)
 
@@ -45,11 +45,14 @@ def _load_split_raw(split: str, dataset_dir: Path) -> dict:
 
 
 def run_variant(variant: str, bi: str, ss: str) -> None:
-    dataset_dir = Path(f"dataset/request_pruning_bi{bi}_ss{ss}_c2cand")
+    # 2026-11-24: variant "plus5" = base 13 + 4 cand features + cand_min_insertion_ratio (18 columns), read from the separate folder ..._c2cand5 (request_pruner_dataset_builder_cand --cand5);
+    # same rows/labels/13 base columns as ..._c2cand, same grid and seeds -> base / plus / plus5 are compared on identical data.
+    cand_names = CAND5_FEATURE_NAMES if variant == "plus5" else CAND_FEATURE_NAMES
+    dataset_dir = Path(f"dataset/request_pruning_bi{bi}_ss{ss}_c2cand{'5' if variant == 'plus5' else ''}")
     output_dir = Path(f"outputs/request_pruner_mlp_bi{bi}_ss{ss}_c2cand_{variant}")
     raw = {s: _load_split_raw(s, dataset_dir) for s in ("train", "val", "test")}
     medians = np.nanmedian(raw["train"]["cand"], axis=0)  # TRAIN statistics only; the n_feasible column has no NaN
-    print(f"[{variant}] train medians of the cand columns {dict(zip(CAND_FEATURE_NAMES, np.round(medians, 2).tolist()))}")
+    print(f"[{variant}] train medians of the cand columns {dict(zip(cand_names, np.round(medians, 2).tolist()))}")
 
     def build(split: str) -> dict:
         r = raw[split]
@@ -65,7 +68,7 @@ def run_variant(variant: str, bi: str, ss: str) -> None:
 
     old_loader, old_names = srp.load_all_splits, trp.DEPLOYABLE_FEATURE_NAMES
     srp.load_all_splits = lambda _d: (train, val, test)  # feed the variant arrays to the unchanged sweep
-    trp.DEPLOYABLE_FEATURE_NAMES = BASE_NAMES if variant == "base" else BASE_NAMES + CAND_FEATURE_NAMES  # checkpoint/metadata feature names
+    trp.DEPLOYABLE_FEATURE_NAMES = BASE_NAMES if variant == "base" else BASE_NAMES + cand_names  # checkpoint/metadata feature names
     try:
         srp.run_sweep(dataset_dir=dataset_dir, output_dir=output_dir)
     finally:
@@ -76,7 +79,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--bi", default="40")
     ap.add_argument("--ss", default="10")
-    ap.add_argument("--variants", nargs="+", default=["base", "plus"], choices=["base", "plus"])
+    ap.add_argument("--variants", nargs="+", default=["base", "plus"], choices=["base", "plus", "plus5"])
     a = ap.parse_args()
     for v in a.variants:
         run_variant(v, a.bi, a.ss)

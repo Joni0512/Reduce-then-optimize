@@ -36,10 +36,14 @@ def checkpoints_for(bi, ss):
     sel_path = R.REPO / f"outputs/request_pruner_threshold_cand_bi{bi}_ss{ss}.json"
     sel = json.load(open(sel_path)) if sel_path.exists() else {}
     ck = {}
-    for name, var in (("reqbase", "base"), ("reqplus", "plus")):
+    # 2026-11-24: reqplus5 = pruner trained with 13 + 4 cand_ features + cand_min_insertion_ratio (18 columns, sweep_request_pruner_cand.py variant plus5). No selected threshold exists for it
+    # (select_request_pruner_threshold_cand.py only knows base/plus), so it must be run with an explicit threshold, e.g. reqplus5@0.5. Deploy checkpoint: make_cand_pruner_deploy_checkpoint.py --variant plus5.
+    for name, var in (("reqbase", "base"), ("reqplus", "plus"), ("reqplus5", "plus5")):
         hits = glob.glob(str(R.REPO / f"outputs/request_pruner_mlp_bi{bi}_ss{ss}_c2cand_{var}/*/*_best_val_f3.pt"))
+        if not hits:  # 2026-11-24: plus5 may not be trained for every window yet; the other variants must keep working
+            continue
         path = hits[0].replace(str(R.REPO) + "/", "")
-        if name == "reqplus":
+        if name in ("reqplus", "reqplus5"):
             path = path.replace("_best_val_f3.pt", "_best_val_f3_deploy.pt")  # plus: copy with the imputation values (make_cand_pruner_deploy_checkpoint.py)
         ck[name] = (path, sel.get(var, {}).get("threshold"))
     return ck
@@ -68,6 +72,8 @@ def main():
                        "--batch_interval", a.bi, "--step_size", a.ss, "--output_dir", str(out)]
                 if v != "base":
                     name, _, thr_override = v.partition("@")  # 2026-11-19: "reqbase@0.2" = pruner reqbase with threshold 0.2 (matched-pruning-rate comparison); plain names use the selected threshold
+                    if name not in CK:  # 2026-11-24: clear message instead of KeyError (e.g. reqplus5 before its sweep has finished)
+                        raise ValueError(f"variant {v}: no trained checkpoint for '{name}' at batch_interval={a.bi}/step_size={a.ss}")
                     ckpt, thr = CK[name]
                     if thr_override:
                         thr = float(thr_override)

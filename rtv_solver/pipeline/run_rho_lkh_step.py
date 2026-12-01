@@ -20,6 +20,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+from rtv_solver import lkh_step_solver  # 2026-11-30: module import to set TIME_SCALE
 from rtv_solver.online_rtv_solver import OnlineRTVSolver
 from rtv_solver.lkh_step_solver import LKHStepSolver
 
@@ -39,7 +40,19 @@ def main():
     ap.add_argument("--lkh_special", action="store_true", help="2026-11-24: add LKH SPECIAL to .par (see lkh_step_solver.py)")
     ap.add_argument("--lkh_max_trials", type=int, default=None, help="2026-11-24: LKH MAX_TRIALS (None = LKH default #nodes)")
     ap.add_argument("--lkh_keep_files", type=str, default=None, help="dir to keep each step's .pdptw/.par/.tour (debug)")
+    # 2026-11-30: configurable integer time scale (user go). NYC times reach 31,594 s; with the default 100 that is 3.16M >
+    # BIG = 1,000,000, so the "forbidden" arcs would no longer force a time-window violation. NYC runs use 1 (whole seconds,
+    # still rounded conservatively by _ceil/_floor). Default 100 = unchanged behaviour for the Li&Lim runs.
+    ap.add_argument("--lkh_time_scale", type=int, default=100, help="integer time units per second/time unit (NYC: 1)")
+    ap.add_argument("--lkh_warm_start", action="store_true",
+                    help="2026-11-30: current manifest plan + inserted new requests as LKH INITIAL_TOUR_FILE")
+    # 2026-12-01: see LKHStepSolver.__init__ (user go); needs --lkh_warm_start
+    ap.add_argument("--lkh_drop_uninsertable", action="store_true",
+                    help="2026-12-01: after a violating call drop only the new requests the warm start could not insert")
     args = ap.parse_args(own)
+    if args.lkh_drop_uninsertable and not args.lkh_warm_start:
+        ap.error("--lkh_drop_uninsertable needs --lkh_warm_start")
+    lkh_step_solver.TIME_SCALE = args.lkh_time_scale  # 2026-11-30
 
     original = OnlineRTVSolver.solve_pdptw_rtv
     holder = {}
@@ -50,7 +63,9 @@ def main():
             holder["solver"] = LKHStepSolver(
                 self.config, ilp_step_fn=lambda p, it, current_time=None: original(self, p, it, current_time=current_time),
                 runs=args.lkh_runs, time_limit_s=args.lkh_time_limit, max_drop_iters=args.lkh_max_drop_iters,
-                seed=args.lkh_seed, keep_files_dir=args.lkh_keep_files, max_trials=args.lkh_max_trials, special=args.lkh_special)
+                seed=args.lkh_seed, keep_files_dir=args.lkh_keep_files, max_trials=args.lkh_max_trials, special=args.lkh_special,
+                warm_start=args.lkh_warm_start,  # 2026-11-30
+                drop_uninsertable=args.lkh_drop_uninsertable)  # 2026-12-01
             holder["out"] = Path(self.config.OUTPUT_DIR)
         return holder["solver"].solve_pdptw_rtv(payload, iteration, current_time=current_time)
 

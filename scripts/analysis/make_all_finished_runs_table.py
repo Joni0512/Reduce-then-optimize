@@ -16,6 +16,9 @@ runs bestE30_s201-204 (val curves/best values pasted from the cluster on 2026-10
 jointbuf_E_s201 (cluster result.json values pasted on 2026-10-14) and the local ablation runs abl_* (result.json, differing settings in the "Note" column).
 2026-10-17: GNN actor config D seed 301 test value 0.5635 added (cluster result.json values pasted 2026-10-17: val 5/10/15/20 = 0.511/0.535/0.509/0.558);
 abl_sigma0p1_s301_r2 (all val and test 0.0, collapsed) and abl_sigma0p3_s301_r2 (best val 0.6964 at epoch 15, test 0.7124) are cluster reruns already picked up via the abl_* glob.
+2026-11-26: NYC (jobs 5752201_1/_3) and SF (jobs 5748158, 5743969, 5747883) rows added, values pasted from the cluster on 2026-11-26.
+2026-11-30: NYC buffer-pretrain rows (job 5758399_0/_1) added from partial_val_curve.json pasted from the cluster on 2026-11-30.
+2026-12-01: request-vehicle feature runs (jobs 5764116 seed 304 with / 5764117 seed 302 without) added from result.json pasted from the cluster on 2026-12-01.
 n=1 per row; "-" = epoch not part of the run, "n/a" = value not available. PNG + PDF + tex in figures_export/SRL/.
 """
 import runpy
@@ -107,6 +110,10 @@ for seed_, nm, vals_, best_, bep_, test_ in ((302, "sigma=0.1", {5: 0.676, 10: 0
 for d in sorted(SWEEP_DIR.glob("gradlog_D_s*")):
     if (d / "result.json").exists():
         ROWS.append(_from_result(d, "new (buffered)", "local", "config D, repeat of seed 301 with grad-norm logging (clip 1.0 active in 99.8% of steps)"))
+# 2026-11-29: actor with 5 extra request-vehicle features (SRL_CAND_FEATURES=1, 85 -> 90 inputs), result.json of outputs/srl_training_sweep/cand_D_s*
+for d in sorted(SWEEP_DIR.glob("cand_D_s*")):
+    if (d / "result.json").exists():
+        ROWS.append(_from_result(d, "new (buffered)", "local", "config D, 5 request-vehicle features in the actor rows (90 inputs)"))
 for d in sorted(SWEEP_DIR.glob("clip*_D_s*")):
     if (d / "result.json").exists():
         j = _j.load(open(d / "result.json"))
@@ -189,6 +196,43 @@ for _seed, _bv, _be, _te, _val, _job in ((302, 0.7046620564045648, 20, 0.7228533
 for d in sorted(SWEEP_DIR.glob("hh_bi60ss30_allpre10ep_s*")):
     if (d / "result.json").exists():
         ROWS.append(_from_result(d, "new (episodic, half horizon bi60/ss30)", "local", "batch_interval=60/step_size=30 (not 200/100), pretrain on all 38 instances: 10 collected epochs sigma 1.0 + 2000 critic steps, buffer 380 episodes"))
+# 2026-11-26: first NYC and SF SRL cluster runs (partial_val_curve.json / result.json values pasted by the user). Different data and window than the Li&Lim rows ("dataset" field -> own label).
+# NYC validates every 2nd epoch, so the full curve is written into the note (the @5..@30 columns only match epoch 10). SF buffer-pretrain runs: only the epoch-5 validation exists so far (partial).
+_NYC_CLR = 0.0010833586558285635
+for _seed, _job, _best, _val in ((42, "5752201_1", 0.10983763132760267, {2: 0.1098, 4: 0.0353, 6: 0.0115, 8: 0.0048, 10: 0.0019}),
+                                 (43, "5752201_3", 0.5931232091690545, {2: 0.5931, 4: 0.0449, 6: 0.0, 8: 0.0, 10: 0.0})):
+    ROWS.append(dict(method="new (buffered, NYC)", where=f"serial {_job}", actor_lr=0.0003, critic_lr=_NYC_CLR, seed=_seed, epochs=10, best_val=_best, best_epoch=2, test=None, val=_val,
+                     dataset="NYC batch_interval=900/step_size=450, mc3, 50 vehicles, 3 train days, val 2016-01-13 | buffered | no critic pretrain | reward local_positive",
+                     note="feature fixes, 20 samples; val @2/4/6/8/10 = " + "/".join(f"{v:.3f}" for v in _val.values())))
+for _job, _ns, _pre, _best, _val in (("5748158", 10, "no critic pretrain", 0.0, {5: 0.0, 10: 0.0}),
+                                     ("5743969", 20, "buffer pretrain", 0.9065000000000001, {5: 0.9065}),
+                                     ("5747883", 10, "buffer pretrain", 0.9055000000000001, {5: 0.9055})):
+    ROWS.append(dict(method="new (buffered, SF)", where=f"serial {_job}", actor_lr=0.0031923396291543868, critic_lr=_NYC_CLR, seed=42, epochs=10, best_val=_best, best_epoch=5, test=None, val=_val,
+                     dataset=f"SF batch_interval=900/step_size=450, mc2, 150 vehicles, 10 train / 4 val | buffered | {_pre} | reward local_positive",
+                     note=f"feature fixes, {_ns} samples" + ("" if 10 in _val else {"5743969": "; partial, through epoch 5 (job FAILED after 4d21h50m)", "5747883": "; partial, through epoch 5 (job still running on 2026-11-26)"}[_job])))
+# 2026-11-26 (second paste): NYC runs with the OLD features at actor_lr 0.0003 (partial_val_curve.json, 4 digits). Seed 42 = job 5752201_0, hit the 24 h limit before the epoch-10 validation.
+for _seed, _job, _best, _bep, _val, _extra in ((42, "5752201_0", 0.9551, 2, {2: 0.9551, 4: 0.9465, 6: 0.9293, 8: 0.9522}, "; partial, through epoch 8 (24 h timeout)"),
+                                               (43, "5752201_2", 0.7784, 6, {2: 0.745, 4: 0.7077, 6: 0.7784, 8: 0.0487, 10: 0.2818}, "")):
+    ROWS.append(dict(method="new (buffered, NYC)", where=f"serial {_job}", actor_lr=0.0003, critic_lr=_NYC_CLR, seed=_seed, epochs=10, best_val=_best, best_epoch=_bep, test=None, val=_val,
+                     dataset="NYC batch_interval=900/step_size=450, mc3, 50 vehicles, 3 train days, val 2016-01-13 | buffered | no critic pretrain | reward local_positive",
+                     note="old features, 20 samples; val @" + "/".join(str(k) for k in _val) + " = " + "/".join(f"{v:.3f}" for v in _val.values()) + _extra))
+# 2026-11-30: NYC buffer-pretrain runs (job 5758399, partial_val_curve.json pasted from the cluster, both COMPLETED through epoch 10). actor_lr is the 0.0031923 baseline here, not 0.0003 as in job 5752201.
+for _seed, _job, _best, _bep, _val in ((42, "5758399_0", 0.9436485195797517, 10, {2: 0.9245463228271251, 4: 0.9312320916905444, 6: 0.936007640878701, 8: 0.933142311365807, 10: 0.9436485195797517}),
+                                       (43, "5758399_1", 0.9637058261700095, 2, {2: 0.9637058261700095, 4: 0.9570200573065902, 6: 0.9637058261700095, 8: 0.9503342884431709, 10: 0.9627507163323782})):
+    ROWS.append(dict(method="new (buffered, NYC)", where=f"serial {_job}", actor_lr=0.0031923396291543868, critic_lr=_NYC_CLR, seed=_seed, epochs=10, best_val=_best, best_epoch=_bep, test=None, val=_val,
+                     dataset="NYC batch_interval=900/step_size=450, mc3, 50 vehicles, 3 train days, val 2016-01-13 | buffered | buffer pretrain | reward local_positive",
+                     note="feature fixes, 20 samples; val @2/4/6/8/10 = " + "/".join(f"{v:.3f}" for v in _val.values())))
+# 2026-11-26: Li&Lim sweep run bufsweep_cm4_567a84eb (cluster result.json pasted; not found in the wandb sweeps, so added by hand)
+ROWS.append(dict(method="new (buffered)", where="cm4 (bufsweep_cm4_567a84eb)", actor_lr=0.005522810532194631, critic_lr=0.0018449531716120849, seed=7270, epochs=20, best_val=0.6848733126535568, best_epoch=15,
+                 test=0.7057098317475675, val={5: 0.532, 10: 0.5983, 15: 0.6849, 20: 0.6419}, note="sweep trial, values from result.json"))
+# 2026-12-01: config D with (seed 304) and without (seed 302) the 5 request-vehicle features, serial jobs 5764116/5764117 from ~/rto_cand (result.json pasted from the cluster)
+for _seed, _job, _best, _te, _val, _note in (
+        (304, "5764116", 0.7220460014355685, 0.7442415711289802, {5: 0.5983459340840028, 10: 0.6833283373017003, 15: 0.7220460014355685, 20: 0.6291003664810546},
+         "config D, 5 request-vehicle features in the actor rows (90 inputs)"),
+        (302, "5764117", 0.7086387394822466, 0.7312455577654738, {5: 0.6766764690072127, 10: 0.6652234775542212, 15: 0.7086387394822466, 20: 0.6203454534531115},
+         "config D, repeat of seed 302 on the cluster, without request-vehicle features (85 inputs)")):
+    ROWS.append(dict(method="new (buffered)", where=f"serial {_job}", actor_lr=0.0031923396291543868, critic_lr=0.002, seed=_seed, epochs=20, best_val=_best, best_epoch=15,
+                     test=_te, val=_val, note=_note))
 for d in sorted(SWEEP_DIR.glob("abl_*_s*")):
     if (d / "result.json").exists():
         j = _j.load(open(d / "result.json"))
@@ -228,6 +272,8 @@ for _row in _wb_rows:
 # 2026-10-20 (user request: always label clearly what each run is): standardized label "scheme | pretrain | TD | reward" is put in front of every row's note
 def _label(r):
     m, n = r["method"], r.get("note", "")
+    if r.get("dataset"):  # 2026-11-26: NYC / SF rows carry their own full label
+        return r["dataset"]
     if m.startswith("old"):
         return "old per-window actor update | old pretrain | 1-step TD | reward local_positive"
     scheme = "episodic (new buffer)" if "episodic" in m else ("joint 10-ep buffer" if "joint" in m else "buffered") + (" + GNN actor" if "GNN" in m else "")

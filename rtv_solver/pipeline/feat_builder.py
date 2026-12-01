@@ -20,6 +20,7 @@ from rtv_solver.structure.vehicle import Vehicle
 from rtv_solver.structure.config import Config
 
 from rtv_solver.handlers.payload_parser import PayloadParser
+from rtv_solver.handlers.network_handler import NetworkHandler  # 2026-11-29: for ENABLE_CANDIDATE_FEATURES (vehicle -> pickup travel time)
 from rtv_solver.structure.trip_insertion_plan import TripInsertionPlan
 
 from rtv_solver.util.logger import BASIC_LOGGER, DATA_LOGGER
@@ -131,10 +132,18 @@ class FeatureBuilder:
     _BASE_FEATURE_SIZE = 82
     _TRIP_COMPOSITION_FEATURE_SIZE = 2
     _PICKUP_SLACK_FEATURE_SIZE = 1
+    # 2026-11-29: True = 5 request-vehicle features in the actor rows (user request: try the Request Pruner's vehicle-related features in SRL, see
+    # _candidate_context / _candidate_features). The actor scores each (vehicle, trip) row on its own and saw neither what OTHER vehicles could do with
+    # the same request nor its own added cost. Default False keeps the old feature set; opt in at import time (new size, train from scratch).
+    ENABLE_CANDIDATE_FEATURES = False
+    _CANDIDATE_FEATURE_SIZE = 5
+    CAND_COST_RATIO_CAP = 10.0
     FEATURE_SIZE = _BASE_FEATURE_SIZE + (
         _TRIP_COMPOSITION_FEATURE_SIZE if ENABLE_TRIP_COMPOSITION_FEATURES else 0
     ) + (
         _PICKUP_SLACK_FEATURE_SIZE if ENABLE_PICKUP_SLACK_FEATURE else 0
+    ) + (
+        _CANDIDATE_FEATURE_SIZE if ENABLE_CANDIDATE_FEATURES else 0  # 2026-11-29
     )  # TODO update this value if you change the features
     REJECT_FLAG_FEATURE_NAME = "action_reject_flag"
     """It builds one feature vector per `TripCost` in order to match the size of new scores to the number of feasible trips associated with costs, combining:
@@ -202,6 +211,10 @@ class FeatureBuilder:
         # are fixed within one call -> identical values, computed once per call instead of once per row.
         state_features = self._state_features(current_time, vehicles)
         vehicle_features_cache: Dict[int, FeatureVector] = {}
+        # 2026-11-29: needs the single-request trip costs of ALL vehicles, so computed once per call before the row loop
+        if self.ENABLE_CANDIDATE_FEATURES:
+            trip_costs = list(trip_costs)
+            candidate_context = self._candidate_context(trip_costs, trips)
 
         for tc in trip_costs:
             trip = trips[tc.trip_no]
@@ -225,11 +238,13 @@ class FeatureBuilder:
             fv.update(self._future_requests_features(trip_requests, current_time)) # 49 items
             if self.ENABLE_PICKUP_SLACK_FEATURE:
                 fv.update(self._pickup_slack_feature(trip_requests, current_time))  # 1 item
+            if self.ENABLE_CANDIDATE_FEATURES:
+                fv.update(self._candidate_features(tc, trip_request_ids, candidate_context))  # 5 items (2026-11-29)
             # fv.update(self._request_aggregate_features(trip_requests))
             fv[self.REJECT_FLAG_FEATURE_NAME] = 0.0
 
             # current total = 82 items (84 with trip composition, +1 more with
-            # pickup slack -> 85 with both enabled)
+            # pickup slack -> 85 with both enabled; 90 with ENABLE_CANDIDATE_FEATURES, 2026-11-29)
 
             features.append(fv)
 
@@ -687,6 +702,50 @@ class FeatureBuilder:
             for request in requests
         )
         return {"cr_pickup_slack": min_slack}
+
+    def _candidate_context(self, trip_costs: List[TripCost], trips: List[Union[Trip, SharedTrip]]) -> Dict[int, Tuple[float, float, float, float]]:
+        """
+        2026-11-29: per request id (min vehicle->pickup travel time, min added cost, min added/pickup ratio, number of feasible vehicles) over the
+        feasible SINGLE-request trip costs of all vehicles - same definitions as the Request Pruner (trip_handler._candidate_features_from_single_costs:
+        pickup = NetworkHandler.travel_time(plan.next_immediate_node, trip.origin), added = TripCost.cost, ratio = added / max(pickup, 1)). Raw values.
+        """
+        per_request: Dict[int, list] = {}
+        for tc in trip_costs:
+            trip = trips[tc.trip_no]
+            if not isinstance(trip, Trip) or tc.plan is None:
+                continue
+            pickup = float(NetworkHandler.travel_time(tc.plan.next_immediate_node, trip.origin))
+            added = float(tc.cost)
+            per_request.setdefault(trip.request_id, []).append((pickup, added, added / max(pickup, 1.0)))
+        return {
+            request_id: (min(v[0] for v in values), min(v[1] for v in values), min(v[2] for v in values), float(len(values)))
+            for request_id, values in per_request.items()
+        }
+
+    def _candidate_features(self, trip_cost: TripCost, request_ids: List[int], context: Dict[int, Tuple[float, float, float, float]]) -> FeatureVector:
+        """
+        2026-11-29: the 5 columns of one actor row. Trips with several requests: mean of the three time/cost values, minimum of the number of
+        feasible vehicles (the scarcest request). cand_added_cost_own = added cost of THIS row's vehicle and trip, so it can be compared with
+        cand_min_added_cost. Times/costs in units of BATCH_INTERVAL (seconds/seconds; NOT max_distance, see FIX_TIME_NORMALIZATION), ratio capped at
+        CAND_COST_RATIO_CAP (pickup time near 0 gives huge ratios), vehicle count divided by the fleet size. Reject rows get 0 for all five
+        (add_reject_action_entries projects missing names to 0.0).
+        """
+        bi = float(self.config.BATCH_INTERVAL)
+        values = [context[request_id] for request_id in request_ids if request_id in context]
+        features = {
+            "cand_added_cost_own": float(trip_cost.cost) / bi,
+            "cand_min_veh_to_pickup": 0.0,
+            "cand_min_added_cost": 0.0,
+            "cand_min_cost_ratio": 0.0,
+            "cand_n_feasible_vehicles": 0.0,
+        }
+        if values:
+            n = float(len(values))
+            features["cand_min_veh_to_pickup"] = sum(v[0] for v in values) / n / bi
+            features["cand_min_added_cost"] = sum(v[1] for v in values) / n / bi
+            features["cand_min_cost_ratio"] = min(sum(v[2] for v in values) / n, self.CAND_COST_RATIO_CAP)
+            features["cand_n_feasible_vehicles"] = min(v[3] for v in values) / max(self.total_vehicle_count, 1)
+        return features
 
     @staticmethod
     def _calc_geo_distance_meter(loc1: tuple[float, float], loc2: tuple[float, float]):

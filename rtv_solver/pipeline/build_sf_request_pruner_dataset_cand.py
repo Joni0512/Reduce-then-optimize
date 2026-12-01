@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from rtv_solver.pipeline.request_pruner_dataset_builder import FEATURE_NAMES, build_instance_arrays
-from rtv_solver.pipeline.request_pruner_dataset_builder_cand import CAND_FEATURE_NAMES, _candidates_per_window
+from rtv_solver.pipeline.request_pruner_dataset_builder_cand import CAND5_FEATURE_NAMES, CAND_FEATURE_NAMES, _candidates_per_window
 from rtv_solver.structure.config import Config
 
 MANIFEST_DIR = Path("solutions/sf/manifests")
@@ -34,8 +34,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bi", type=int, required=True)
     ap.add_argument("--ss", type=int, required=True)
+    # 2026-11-24: --cand5 adds the 5th feature cand_min_insertion_ratio (cand_features [n,5]) and writes to a SEPARATE folder ..._cand5; the 4-feature ..._cand folders stay untouched.
+    ap.add_argument("--cand5", action="store_true")
     a = ap.parse_args()
-    out_dir = Path(f"dataset/request_pruning_sf_pickup_bi{a.bi}_ss{a.ss}_cand")
+    cand_names = CAND5_FEATURE_NAMES if a.cand5 else CAND_FEATURE_NAMES
+    out_dir = Path(f"dataset/request_pruning_sf_pickup_bi{a.bi}_ss{a.ss}_cand{'5' if a.cand5 else ''}")
     manifest = {
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "geographic": True,
@@ -44,7 +47,7 @@ def main() -> None:
         "label_definition": "1.0 iff the request is assigned in this window AND its pickup (scheduled_time of the pickup stop in final/result_driver_runs.json) < window timestamp + step_size; "
                             "else 0.0 (unserved in this window, or assigned but picked up only after the next re-solve, or no pickup stop in the final plan).",
         "feature_names": FEATURE_NAMES,
-        "cand_feature_names": CAND_FEATURE_NAMES,
+        "cand_feature_names": cand_names,
         "normalization": "NOT applied - raw features; cand_features contain NaN (no feasible vehicle / no ILP record): impute and normalise at train time with TRAIN statistics only.",
         "note": "Test instances seed 42, 15-17 not built.",
         "instances": {},
@@ -60,9 +63,9 @@ def main() -> None:
             assert (log.parent / "final" / "result_driver_runs.json").exists(), log
             arr = build_instance_arrays(inst, CONFIG, geographic=True, manifest_dir=MANIFEST_DIR, log_path=log,
                                         label_mode="pickup_before_next_resolve", step_size=a.ss)
-            by_window = _candidates_per_window(log)
+            by_window = _candidates_per_window(log, with_insertion_ratio=a.cand5)
             n = len(arr["node_ids"])
-            cand = np.full((n, len(CAND_FEATURE_NAMES)), np.nan, dtype=np.float32)
+            cand = np.full((n, len(cand_names)), np.nan, dtype=np.float32)
             cand[:, 3] = 0.0  # cand_n_feasible_vehicles = 0 marks rows without a feasible vehicle
             for i in range(n):
                 row = by_window.get(int(arr["window_index"][i]), {}).get(int(arr["node_ids"][i]))

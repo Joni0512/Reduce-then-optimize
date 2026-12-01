@@ -30,10 +30,14 @@ from rtv_solver.structure.config import Config
 # srl_local_twin_critic_no_warmstart_pickupslack_trial.py's docstring for the full rationale.
 from rtv_solver.pipeline import feat_builder as _feat_builder_module
 _feat_builder_module.FeatureBuilder.ENABLE_PICKUP_SLACK_FEATURE = True
+# 2026-11-29: SRL_CAND_FEATURES=1 adds the 5 request-vehicle columns to the actor rows (85 -> 90), default off = unchanged (see FeatureBuilder.ENABLE_CANDIDATE_FEATURES)
+CAND_FEATURES = os.environ.get("SRL_CAND_FEATURES", "0") == "1"
+_feat_builder_module.FeatureBuilder.ENABLE_CANDIDATE_FEATURES = CAND_FEATURES
 _feat_builder_module.FeatureBuilder.FEATURE_SIZE = (
     _feat_builder_module.FeatureBuilder._BASE_FEATURE_SIZE
     + (_feat_builder_module.FeatureBuilder._TRIP_COMPOSITION_FEATURE_SIZE if _feat_builder_module.FeatureBuilder.ENABLE_TRIP_COMPOSITION_FEATURES else 0)
     + (_feat_builder_module.FeatureBuilder._PICKUP_SLACK_FEATURE_SIZE if _feat_builder_module.FeatureBuilder.ENABLE_PICKUP_SLACK_FEATURE else 0)
+    + (_feat_builder_module.FeatureBuilder._CANDIDATE_FEATURE_SIZE if CAND_FEATURES else 0)  # 2026-11-29
 )
 
 ACTOR_CHECKPOINT = str(list((REPO_ROOT / "outputs/outputs/sil_training_bi200_ss100_mixed_balanced_legacy_mlp_seed1").rglob("coaml_model_weights_best_val.pt"))[0])
@@ -91,12 +95,14 @@ def main() -> None:
     run_id = f"buf_ep{epochs}_ps_alr{actor_lr_tag}_s{seed}"
     if critic_lr != CRITIC_LR:
         run_id += f"_clr{str(critic_lr).replace('.', 'p')}"
+    if CAND_FEATURES:  # 2026-11-29: own output dir, never overwrite a run without the features
+        run_id += "_cand"
     # 2026-10-07: SRL_RUN_ID env var (set by the wandb sweep coordinator, see srl_buffered_sweep_coordinator.py)
     # overrides the derived run_id so the coordinator knows the output dir; unset = unchanged behavior.
     run_id = os.environ.get("SRL_RUN_ID") or run_id
     output_dir = REPO_ROOT / "outputs" / "srl_training_sweep" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
-    print(f"=== srl_buffered_actor_lr_trial {run_id}: actor_lr={actor_lr} critic_lr={critic_lr} gamma={GAMMA} polyak_tau={TAU} actor_clip={ACTOR_CLIP} critic_clip={CRITIC_CLIP} sigma={SIGMA} num_samples={NUM_SAMPLES} reward_mode={REWARD_MODE} td_steps={TD_STEPS} lr_schedule={LR_SCHEDULE}(final x{LR_FINAL_FACTOR}) batch_interval={BATCH_INTERVAL} step_size={STEP_SIZE} collect_epochs={PRETRAIN_COLLECT_EPOCHS} sigma={PRETRAIN_SIGMA} pretrain_mode={PRETRAIN_MODE}({PRETRAIN_STEPS}x{PRETRAIN_BATCH}) episodic(buffer {EPISODIC_BUFFER_EPISODES} ep, actor {EPISODIC_ACTOR_STEPS}x{EPISODIC_ACTOR_BATCH}, critic {EPISODIC_CRITIC_STEPS}x{EPISODIC_CRITIC_BATCH}, tau {EPISODIC_TAU}) actor_model={ACTOR_MODEL_TYPE}/{ACTOR_GNN_LAYERS}L/{ACTOR_GNN_AGGREGATOR} actor_update_mode={ACTOR_UPDATE_MODE} actor_batch_size={ACTOR_BATCH_SIZE} seed={seed} epochs={epochs} (+{CRITIC_PRETRAIN_EPOCHS} critic pretrain) batch_interval={BATCH_INTERVAL} step_size={STEP_SIZE} pickup_slack=True feature_size={_feat_builder_module.FeatureBuilder.FEATURE_SIZE} ===")
+    print(f"=== srl_buffered_actor_lr_trial {run_id}: actor_lr={actor_lr} critic_lr={critic_lr} gamma={GAMMA} polyak_tau={TAU} actor_clip={ACTOR_CLIP} critic_clip={CRITIC_CLIP} sigma={SIGMA} num_samples={NUM_SAMPLES} reward_mode={REWARD_MODE} td_steps={TD_STEPS} lr_schedule={LR_SCHEDULE}(final x{LR_FINAL_FACTOR}) batch_interval={BATCH_INTERVAL} step_size={STEP_SIZE} collect_epochs={PRETRAIN_COLLECT_EPOCHS} sigma={PRETRAIN_SIGMA} pretrain_mode={PRETRAIN_MODE}({PRETRAIN_STEPS}x{PRETRAIN_BATCH}) episodic(buffer {EPISODIC_BUFFER_EPISODES} ep, actor {EPISODIC_ACTOR_STEPS}x{EPISODIC_ACTOR_BATCH}, critic {EPISODIC_CRITIC_STEPS}x{EPISODIC_CRITIC_BATCH}, tau {EPISODIC_TAU}) actor_model={ACTOR_MODEL_TYPE}/{ACTOR_GNN_LAYERS}L/{ACTOR_GNN_AGGREGATOR} actor_update_mode={ACTOR_UPDATE_MODE} actor_batch_size={ACTOR_BATCH_SIZE} seed={seed} epochs={epochs} (+{CRITIC_PRETRAIN_EPOCHS} critic pretrain) batch_interval={BATCH_INTERVAL} step_size={STEP_SIZE} pickup_slack=True cand_features={CAND_FEATURES} feature_size={_feat_builder_module.FeatureBuilder.FEATURE_SIZE} ===")
     try:
         _run(run_id, actor_lr, critic_lr, seed, epochs, output_dir)
     except Exception:
@@ -149,7 +155,7 @@ def _run(run_id: str, actor_lr: float, critic_lr: float, seed: int, epochs: int,
             "episodic_critic_steps": EPISODIC_CRITIC_STEPS, "episodic_critic_batch": EPISODIC_CRITIC_BATCH, "episodic_tau": EPISODIC_TAU,
             "actor_model_type": ACTOR_MODEL_TYPE, "actor_gnn_layers": ACTOR_GNN_LAYERS, "actor_gnn_aggregator": ACTOR_GNN_AGGREGATOR,
             "epochs": epochs, "critic_pretrain_epochs": CRITIC_PRETRAIN_EPOCHS,
-            "batch_interval": BATCH_INTERVAL, "step_size": STEP_SIZE, "pickup_slack": True,
+            "batch_interval": BATCH_INTERVAL, "step_size": STEP_SIZE, "pickup_slack": True, "cand_features": CAND_FEATURES, "feature_size": _feat_builder_module.FeatureBuilder.FEATURE_SIZE,  # 2026-11-29
             "best_epoch": result.best_epoch,
             "best_val_service_rate": result.best_val_service_rate,
             "test_service_rate": test_service_rate,
