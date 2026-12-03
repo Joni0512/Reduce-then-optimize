@@ -17,8 +17,10 @@ jointbuf_E_s201 (cluster result.json values pasted on 2026-10-14) and the local 
 2026-10-17: GNN actor config D seed 301 test value 0.5635 added (cluster result.json values pasted 2026-10-17: val 5/10/15/20 = 0.511/0.535/0.509/0.558);
 abl_sigma0p1_s301_r2 (all val and test 0.0, collapsed) and abl_sigma0p3_s301_r2 (best val 0.6964 at epoch 15, test 0.7124) are cluster reruns already picked up via the abl_* glob.
 2026-11-26: NYC (jobs 5752201_1/_3) and SF (jobs 5748158, 5743969, 5747883) rows added, values pasted from the cluster on 2026-11-26.
+2026-12-03: SF job 5747883 completed (val @5/@10 = 0.9055/0.90625, best epoch 10), values pasted from the cluster on 2026-12-03.
 2026-11-30: NYC buffer-pretrain rows (job 5758399_0/_1) added from partial_val_curve.json pasted from the cluster on 2026-11-30.
 2026-12-01: request-vehicle feature runs (jobs 5764116 seed 304 with / 5764117 seed 302 without) added from result.json pasted from the cluster on 2026-12-01.
+2026-12-02: seed 304 without (job 5766549) and seed 302 with (job 5766550) request-vehicle features added from partial_val_curve.json + DONE lines of the Slurm logs pasted from the cluster on 2026-12-02.
 n=1 per row; "-" = epoch not part of the run, "n/a" = value not available. PNG + PDF + tex in figures_export/SRL/.
 """
 import runpy
@@ -204,12 +206,13 @@ for _seed, _job, _best, _val in ((42, "5752201_1", 0.10983763132760267, {2: 0.10
     ROWS.append(dict(method="new (buffered, NYC)", where=f"serial {_job}", actor_lr=0.0003, critic_lr=_NYC_CLR, seed=_seed, epochs=10, best_val=_best, best_epoch=2, test=None, val=_val,
                      dataset="NYC batch_interval=900/step_size=450, mc3, 50 vehicles, 3 train days, val 2016-01-13 | buffered | no critic pretrain | reward local_positive",
                      note="feature fixes, 20 samples; val @2/4/6/8/10 = " + "/".join(f"{v:.3f}" for v in _val.values())))
-for _job, _ns, _pre, _best, _val in (("5748158", 10, "no critic pretrain", 0.0, {5: 0.0, 10: 0.0}),
-                                     ("5743969", 20, "buffer pretrain", 0.9065000000000001, {5: 0.9065}),
-                                     ("5747883", 10, "buffer pretrain", 0.9055000000000001, {5: 0.9055})):
-    ROWS.append(dict(method="new (buffered, SF)", where=f"serial {_job}", actor_lr=0.0031923396291543868, critic_lr=_NYC_CLR, seed=42, epochs=10, best_val=_best, best_epoch=5, test=None, val=_val,
+# 2026-12-03: job 5747883 finished (COMPLETED after 5d2h, wall 439714 s): val 0.9055 @5 and 0.90625 @10, best epoch 10 (result.json / log DONE line pasted from the cluster); best_epoch is now per row (was 5 for all)
+for _job, _ns, _pre, _best, _val, _bep in (("5748158", 10, "no critic pretrain", 0.0, {5: 0.0, 10: 0.0}, 5),
+                                           ("5743969", 20, "buffer pretrain", 0.9065000000000001, {5: 0.9065}, 5),
+                                           ("5747883", 10, "buffer pretrain", 0.9062500000000001, {5: 0.9055000000000001, 10: 0.9062500000000001}, 10)):
+    ROWS.append(dict(method="new (buffered, SF)", where=f"serial {_job}", actor_lr=0.0031923396291543868, critic_lr=_NYC_CLR, seed=42, epochs=10, best_val=_best, best_epoch=_bep, test=None, val=_val,
                      dataset=f"SF batch_interval=900/step_size=450, mc2, 150 vehicles, 10 train / 4 val | buffered | {_pre} | reward local_positive",
-                     note=f"feature fixes, {_ns} samples" + ("" if 10 in _val else {"5743969": "; partial, through epoch 5 (job FAILED after 4d21h50m)", "5747883": "; partial, through epoch 5 (job still running on 2026-11-26)"}[_job])))
+                     note=f"feature fixes, {_ns} samples" + ("" if 10 in _val else {"5743969": "; partial, through epoch 5 (job FAILED after 4d21h50m, exit 7; log ends after epoch 7, no Python traceback in the .err, last line 2026-11-25 02:02 but job end 05:54; cause open (sacct MaxRSS of the SF jobs is not usable: 5743969 862873888K, completed 5747883 855360700K and 5748158 654595680K, all vs ReqMem 32G); no validation after epoch 5 exists, next one was epoch 10)"}[_job])))
 # 2026-11-26 (second paste): NYC runs with the OLD features at actor_lr 0.0003 (partial_val_curve.json, 4 digits). Seed 42 = job 5752201_0, hit the 24 h limit before the epoch-10 validation.
 for _seed, _job, _best, _bep, _val, _extra in ((42, "5752201_0", 0.9551, 2, {2: 0.9551, 4: 0.9465, 6: 0.9293, 8: 0.9522}, "; partial, through epoch 8 (24 h timeout)"),
                                                (43, "5752201_2", 0.7784, 6, {2: 0.745, 4: 0.7077, 6: 0.7784, 8: 0.0487, 10: 0.2818}, "")):
@@ -233,6 +236,16 @@ for _seed, _job, _best, _te, _val, _note in (
          "config D, repeat of seed 302 on the cluster, without request-vehicle features (85 inputs)")):
     ROWS.append(dict(method="new (buffered)", where=f"serial {_job}", actor_lr=0.0031923396291543868, critic_lr=0.002, seed=_seed, epochs=20, best_val=_best, best_epoch=15,
                      test=_te, val=_val, note=_note))
+# 2026-12-02: seed 304 WITHOUT the request-vehicle features (cluster_nocand_D_s304, serial job 5766549, ~/rto_cand) = paired control to job 5764116 (seed 304 with
+# features); val curve from partial_val_curve.json, test from the DONE line of the Slurm log (both pasted from the cluster)
+ROWS.append(dict(method="new (buffered)", where="serial 5766549", actor_lr=0.0031923396291543868, critic_lr=0.002, seed=304, epochs=20, best_val=0.6979566546825148, best_epoch=10,
+                 test=0.7524, val={5: 0.6412534031512943, 10: 0.6979566546825148, 15: 0.6761991266430777, 20: 0.6907402980543935},
+                 note="config D, repeat of seed 304 without request-vehicle features (85 inputs)"))
+# 2026-12-02: seed 302 WITH the 5 request-vehicle features (cluster_cand_D_s302, serial job 5766550) = paired counterpart to job 5764117 (seed 302 without features);
+# val values rounded to 4 digits as printed from partial_val_curve.json, test from the DONE line of the Slurm log (both pasted from the cluster)
+ROWS.append(dict(method="new (buffered)", where="serial 5766550", actor_lr=0.0031923396291543868, critic_lr=0.002, seed=302, epochs=20, best_val=0.689530594369662, best_epoch=20,
+                 test=0.7338, val={5: 0.6654, 10: 0.6441, 15: 0.5983, 20: 0.6895},
+                 note="config D, repeat of seed 302 with 5 request-vehicle features in the actor rows (90 inputs)"))
 for d in sorted(SWEEP_DIR.glob("abl_*_s*")):
     if (d / "result.json").exists():
         j = _j.load(open(d / "result.json"))
