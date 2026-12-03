@@ -61,6 +61,13 @@ class LKHStepStats:
     ws_new_inserted: int = 0     # 2026-11-30: warm start, new requests inserted feasibly into the initial tour (per LKH call)
     ws_new_appended: int = 0     # 2026-11-30: warm start, new requests without feasible position, appended at a route end
     dropped_uninsertable: int = 0  # 2026-12-01: part of dropped_requests that was removed by the drop_uninsertable rule
+    # 2026-12-03: ilp_start diagnostic (user go): the ILP plan of the step is LKH's initial tour, LKH only re-routes. steps_fallback_ilp
+    # then counts steps where the stored ILP plan was returned instead (LKH failed or its tour violated a constraint).
+    ilp_start_steps: int = 0
+    ilp_start_ilp_time_s: float = 0.0       # wall-clock of the ILP step calls (the LKH time is lkh_time_s)
+    ilp_start_travel_ilp: float = 0.0       # sum over LKH steps of the route travel time of the ILP plan (time units, from vehicle position)
+    ilp_start_travel_lkh: float = 0.0       # same for the LKH tour of those steps
+    ilp_start_lkh_shorter_steps: int = 0    # steps where LKH's tour is shorter than the ILP plan by more than 1e-6
 
 
 class LKHFailure(Exception):
@@ -77,8 +84,23 @@ def _floor(x):
 
 class LKHStepSolver:
     def __init__(self, config, ilp_step_fn, runs=1, time_limit_s=10, max_drop_iters=10, seed=1, lkh_bin=None, keep_files_dir=None,
-                 max_trials=None, special=False, warm_start=False, drop_uninsertable=False):
+                 max_trials=None, special=False, warm_start=False, drop_uninsertable=False, ilp_start=False, ws_regret=False):
         self.config = config
+        # 2026-12-03: ws_regret (user go after the cause analysis scripts/analysis/analyze_lkh_vs_ilp_sf_nyc.py): the greedy insertion of the warm start
+        # (new requests in order of earliest pickup, cheapest feasible position) fills the few vehicles that can reach a request before that request is
+        # placed (SF step 0: 11 of 114 uninsertable although each is feasible for 25-32 vehicles, scripts/rho_lkh/diag_step0_uninsertable.py).
+        # True = regret insertion (Potvin & Rousseau 1993, Ropke & Pisinger 2006): per round insert the request with the largest difference between its
+        # second-best and best vehicle (infinite if only one vehicle is feasible), so requests with few options go first. Default False = unchanged.
+        if ws_regret and not warm_start:
+            raise ValueError("ws_regret needs warm_start (it changes the insertion of the warm start)")
+        self.ws_regret = ws_regret        # 2026-12-03: ilp_start (user go after the cause analysis scripts/analysis/analyze_lkh_vs_ilp_sf_nyc.py): with ws+drop_uninsertable
+        # every LKH rejection comes from the greedy insertion of the warm start, so this diagnostic hands LKH the ILP plan of the step as
+        # initial tour. The ILP decides which new requests are served, LKH only re-routes (cannot reject). Not a competitive solver (the ILP
+        # runs every step); it answers whether the start or the LKH search is the problem. Default off.
+        if ilp_start and (warm_start or drop_uninsertable):
+            raise ValueError("ilp_start cannot be combined with warm_start / drop_uninsertable")
+        self.ilp_start = ilp_start
+        self._ilp_plan = None   # (driver_runs, status) of the ILP call of the current step, returned if LKH fails
         # 2026-12-01: after a violating LKH call drop only the new requests the warm start could not insert (user go).
         # Reason (NYC smoke diagnosis 2026-11-30): with appended requests LKH spreads the penalty over several requests and
         # R1 then also removes feasible ones. Note: the insertion heuristic then co-decides the rejections. Default off.
@@ -111,19 +133,23 @@ class LKHStepSolver:
     # ------------------------------------------------------------------ public
     def solve_pdptw_rtv(self, payload, iteration=0, current_time=None):
         self.stats.steps += 1
+        self._ilp_plan = None
         try:
-            result = self._solve_with_lkh(payload, iteration)
+            result = self._solve_with_lkh(payload, iteration, current_time)
         except LKHFailure as e:
             reason = str(e).split(":")[0]
             self.stats.fallback_reasons[reason] = self.stats.fallback_reasons.get(reason, 0) + 1
             self.stats.steps_fallback_ilp += 1
+            if self.ilp_start and self._ilp_plan is not None:  # 2026-12-03: the ILP already ran in this step, do not solve it a second time
+                console_logger.warning(f"[LKH step] it={iteration} t={current_time}: stored ILP plan used ({e})")
+                return self._ilp_plan
             console_logger.warning(f"[LKH step] it={iteration} t={current_time}: fallback to ILP ({e})")
             return self.ilp_step_fn(payload, iteration, current_time=current_time)
         self.stats.steps_lkh_ok += 1
         return result
 
     # ------------------------------------------------------------------ core
-    def _solve_with_lkh(self, payload, iteration):
+    def _solve_with_lkh(self, payload, iteration, current_time=None):
         tt = payload.get(PayloadKeys.TIME_MATRIX)
         if tt is None:
             raise LKHFailure("no_time_matrix: LKH step needs a precomputed travel_time_matrix")
@@ -139,6 +165,9 @@ class LKHStepSolver:
 
         vehicles = self._vehicle_states(pobj.driver_runs, requests, boarded_ids)
         depot_loc = int(payload[PayloadKeys.DEPOT]["node_id"])
+
+        if self.ilp_start:  # 2026-12-03
+            return self._solve_ilp_start(payload, iteration, current_time, pobj, tt, depot_loc, vehicles, requests, new_ids, active_ids)
 
         incumbent = self._incumbent_stops(pobj.driver_runs, requests) if self.warm_start else None  # 2026-11-30
 
@@ -162,6 +191,44 @@ class LKHStepSolver:
         else:
             raise LKHFailure(f"drop_iters_exhausted: still infeasible after {self.max_drop_iters} rounds")
 
+        return self._build_result(payload, pobj, tt, vehicles, requests, routes, new_ids, active_ids)
+
+    # ------------------------------------------------------------------ ilp_start diagnostic (2026-12-03)
+    def _solve_ilp_start(self, payload, iteration, current_time, pobj, tt, depot_loc, vehicles, requests, new_ids, active_ids):
+        """ILP plan of this step = LKH initial tour. Requests the ILP did not plan stay unserved (LKH cannot reject); LKH re-routes
+        the planned ones with MAX_TRIALS/TIME_LIMIT as usual. One LKH call, no drop rounds: a feasible start gives a feasible tour,
+        otherwise LKHFailure and the stored ILP plan is returned by solve_pdptw_rtv."""
+        t0 = time.time()
+        self._ilp_plan = self.ilp_step_fn(payload, iteration, current_time=current_time)
+        self.stats.ilp_start_ilp_time_s += time.time() - t0
+        ilp_driver_runs = self._ilp_plan[0]
+        incumbent = self._incumbent_stops(ilp_driver_runs, requests)
+        planned = {bid for stops in incumbent for kind, bid in stops if kind == "pick"}
+        kept_new = [r for r in new_ids if r in planned]
+        active_planned = [r for r in active_ids if r in planned]  # without KEEP_ACTIVE the ILP may unassign an active request
+        if not any(incumbent):
+            return self._ilp_plan  # nothing to route
+        self.stats.ilp_start_steps += 1
+        routes = self._run_lkh(tt, depot_loc, vehicles, requests, active_planned, kept_new, incumbent, insert_new=False)
+        violated = self._check_routes(tt, depot_loc, vehicles, requests, routes)
+        if violated:
+            raise LKHFailure(f"ilp_start_violation: LKH tour violates {sorted(violated)[:5]}")
+        # route travel time (time units, from the vehicle position, without the depot leg) of the ILP plan vs the LKH tour
+        loc_of = lambda kind, bid: int(requests[bid][PayloadKeys.REQ_PICKUP_PT if kind == "pick" else PayloadKeys.REQ_DROPOFF_PT]["node_id"])
+        travel_ilp = travel_lkh = 0.0
+        for k, v in enumerate(vehicles):
+            loc = v["loc"]
+            for kind, bid in incumbent[k]:
+                travel_ilp += tt[loc][loc_of(kind, bid)]
+                loc = loc_of(kind, bid)
+            loc = v["loc"]
+            for nd in routes[k]:
+                if nd["kind"] != "dummy":
+                    travel_lkh += tt[loc][nd["loc"]]
+                    loc = nd["loc"]
+        self.stats.ilp_start_travel_ilp += travel_ilp
+        self.stats.ilp_start_travel_lkh += travel_lkh
+        self.stats.ilp_start_lkh_shorter_steps += int(travel_lkh < travel_ilp - 1e-6)
         return self._build_result(payload, pobj, tt, vehicles, requests, routes, new_ids, active_ids)
 
     # ------------------------------------------------------------------ vehicles
@@ -228,22 +295,60 @@ class LKHStepSolver:
             return total
 
         appended = []
-        for bid in sorted(kept_new, key=lambda b: (requests[b][PayloadKeys.REQ_PICKUP_WINDOW_START], str(b))):
-            p, d = nodes[pick_idx[bid] - 1], nodes[del_idx[bid] - 1]
-            best = None
-            for k, route in routes.items():
+        order = sorted(kept_new, key=lambda b: (requests[b][PayloadKeys.REQ_PICKUP_WINDOW_START], str(b)))
+        if not self.ws_regret:
+            for bid in order:
+                p, d = nodes[pick_idx[bid] - 1], nodes[del_idx[bid] - 1]
+                best = None
+                for k, route in routes.items():
+                    base = travel(k, route)
+                    for i in range(n_dummy[k], len(route) + 1):
+                        for j in range(i, len(route) + 1):
+                            cand = route[:i] + [p] + route[i:j] + [d] + route[j:]
+                            delta = travel(k, cand) - base
+                            if (best is None or delta < best[0]) and not self._check_routes(tt, depot_loc, vehicles, requests, {k: cand}):
+                                best = (delta, k, cand)
+                if best is None:
+                    appended.append((p, d))
+                else:
+                    routes[best[1]] = best[2]
+                    self.stats.ws_new_inserted += 1
+        else:
+            # 2026-12-03: regret insertion, see __init__. best_in(bid, k) = cheapest feasible insertion of bid into vehicle k's current route (or None).
+            def best_in(bid, k):
+                p, d = nodes[pick_idx[bid] - 1], nodes[del_idx[bid] - 1]
+                route, best = routes[k], None
                 base = travel(k, route)
                 for i in range(n_dummy[k], len(route) + 1):
                     for j in range(i, len(route) + 1):
                         cand = route[:i] + [p] + route[i:j] + [d] + route[j:]
                         delta = travel(k, cand) - base
                         if (best is None or delta < best[0]) and not self._check_routes(tt, depot_loc, vehicles, requests, {k: cand}):
-                            best = (delta, k, cand)
-            if best is None:
-                appended.append((p, d))
-            else:
-                routes[best[1]] = best[2]
+                            best = (delta, cand)
+                return best
+            pending = list(order)
+            options = {bid: {k: best_in(bid, k) for k in routes} for bid in pending}   # bid -> vehicle -> (delta, route) or None
+            while pending:
+                # a request without any feasible vehicle stays without one (adding stops only delays): append it like the greedy path
+                for bid in [b for b in pending if all(v is None for v in options[b].values())]:
+                    appended.append((nodes[pick_idx[bid] - 1], nodes[del_idx[bid] - 1]))
+                    pending.remove(bid)
+                if not pending:
+                    break
+                choice = None
+                for bid in pending:
+                    deltas = sorted(v[0] for v in options[bid].values() if v is not None)
+                    regret = (deltas[1] - deltas[0]) if len(deltas) > 1 else math.inf
+                    key = (regret, -deltas[0])   # largest regret first, ties: cheaper insertion first
+                    if choice is None or key > choice[0]:
+                        choice = (key, bid)
+                bid = choice[1]
+                k = min((k for k, v in options[bid].items() if v is not None), key=lambda k: options[bid][k][0])
+                routes[k] = options[bid][k][1]
                 self.stats.ws_new_inserted += 1
+                pending.remove(bid)
+                for b in pending:   # only vehicle k changed
+                    options[b][k] = best_in(b, k)
         self._last_appended = {p["req"] for p, _ in appended}  # 2026-12-01: for drop_uninsertable
         for p, d in appended:
             k = min(routes, key=lambda k: (len(routes[k]), travel(k, routes[k])))
@@ -265,7 +370,7 @@ class LKHStepSolver:
             f.write(f"TYPE : TOUR\nDIMENSION : {n + K - 1}\nTOUR_SECTION\n" + "\n".join(map(str, ids)) + "\n-1\nEOF\n")
 
     # ------------------------------------------------------------------ LKH I/O
-    def _run_lkh(self, tt, depot_loc, vehicles, requests, active_ids, kept_new, incumbent=None):
+    def _run_lkh(self, tt, depot_loc, vehicles, requests, active_ids, kept_new, incumbent=None, insert_new=True):
         K = len(vehicles)
         nodes = [{"kind": "depot", "loc": depot_loc}]                                   # LKH id 1
         for k, v in enumerate(vehicles):
@@ -348,8 +453,9 @@ class LKHStepSolver:
                 f.write("SPECIAL\n")
             if incumbent is not None:  # 2026-11-30: warm start
                 init = os.path.join(workdir, "initial.tour")
+                # 2026-12-03: insert_new=False (ilp_start) = the incumbent already contains the new requests, nothing to insert
                 self._write_initial_tour(init, nodes, self._initial_routes(tt, depot_loc, vehicles, requests, nodes,
-                                                                           pick_idx, del_idx, incumbent, kept_new))
+                                                                           pick_idx, del_idx, incumbent, kept_new if insert_new else []))
                 f.write(f"INITIAL_TOUR_FILE = {init}\n")
         t0 = time.time()
         try:

@@ -49,7 +49,17 @@ def main():
     # 2026-12-01: see LKHStepSolver.__init__ (user go); needs --lkh_warm_start
     ap.add_argument("--lkh_drop_uninsertable", action="store_true",
                     help="2026-12-01: after a violating call drop only the new requests the warm start could not insert")
+    # 2026-12-03: diagnostic, see LKHStepSolver.__init__ (user go): the ILP plan of the step is LKH's initial tour
+    ap.add_argument("--lkh_ilp_start", action="store_true",
+                    help="2026-12-03: ILP plan as LKH initial tour, LKH only re-routes (diagnostic, excludes --lkh_warm_start)")
+    # 2026-12-03: see LKHStepSolver.__init__ (user go): regret insertion for the new requests of the warm start; needs --lkh_warm_start
+    ap.add_argument("--lkh_ws_regret", action="store_true",
+                    help="2026-12-03: regret insertion instead of sequential cheapest insertion in the warm start")
     args = ap.parse_args(own)
+    if args.lkh_ws_regret and not args.lkh_warm_start:
+        ap.error("--lkh_ws_regret needs --lkh_warm_start")
+    if args.lkh_ilp_start and (args.lkh_warm_start or args.lkh_drop_uninsertable):
+        ap.error("--lkh_ilp_start cannot be combined with --lkh_warm_start / --lkh_drop_uninsertable")
     if args.lkh_drop_uninsertable and not args.lkh_warm_start:
         ap.error("--lkh_drop_uninsertable needs --lkh_warm_start")
     lkh_step_solver.TIME_SCALE = args.lkh_time_scale  # 2026-11-30
@@ -65,7 +75,9 @@ def main():
                 runs=args.lkh_runs, time_limit_s=args.lkh_time_limit, max_drop_iters=args.lkh_max_drop_iters,
                 seed=args.lkh_seed, keep_files_dir=args.lkh_keep_files, max_trials=args.lkh_max_trials, special=args.lkh_special,
                 warm_start=args.lkh_warm_start,  # 2026-11-30
-                drop_uninsertable=args.lkh_drop_uninsertable)  # 2026-12-01
+                drop_uninsertable=args.lkh_drop_uninsertable,  # 2026-12-01
+                ilp_start=args.lkh_ilp_start,  # 2026-12-03
+                ws_regret=args.lkh_ws_regret)  # 2026-12-03
             holder["out"] = Path(self.config.OUTPUT_DIR)
         return holder["solver"].solve_pdptw_rtv(payload, iteration, current_time=current_time)
 
