@@ -80,7 +80,12 @@ def main() -> None:
     # outputs/srl_nyc/diag_target_action_ep1_bufpre_val1_ff_save_s42 (seed 42, 1 epoch): val 91.8 %, target critics corr(Q, requests)
     # +0.73/+0.76, whereas the 5 per-episode pretrain epochs (15 critic steps) gave a random-sign critic and a 0 % collapse.
     p.add_argument("--buffer_pretrain", action="store_true")
+    # 2026-12-03: window override (user: SRL at 2 windows per dataset, with/without the request-vehicle features); defaults = the old constants 900/450,
+    # so existing invocations and run_ids are unchanged. The features themselves are switched by the env var SRL_CAND_FEATURES (read in srl_buffered_actor_lr_trial).
+    p.add_argument("--batch_interval", type=int, default=BATCH_INTERVAL)
+    p.add_argument("--step_size", type=int, default=STEP_SIZE)
     a = p.parse_args()
+    bi, ss = a.batch_interval, a.step_size
     if a.buffer_pretrain and (a.pretrain_epochs is not None or a.smoke):
         p.error("--buffer_pretrain cannot be combined with --pretrain_epochs / --smoke")  # 2026-11-23
     actor_lr = ACTOR_LR if a.actor_lr is None else a.actor_lr
@@ -98,7 +103,8 @@ def main() -> None:
     val_every = trial.VAL_EVERY_N_EPOCHS if a.val_every is None else a.val_every
     ff = "_ff" if a.feature_fixes else ""  # 2026-11-22: feature-fix runs get their own output folder
     pre_tag = "bufpre" if a.buffer_pretrain else f"pre{pretrain}"  # 2026-11-23: bufpre runs get their own folder name
-    run_id = f"nyc_bi900_ss450_mc3_{'smoke' if a.smoke else f'ep{epochs}_{pre_tag}_val{val_every}'}{ff}{a.tag}_s{a.seed}"
+    cand_tag = "_cand" if trial.CAND_FEATURES else ""  # 2026-12-03: own output folder for runs with the 5 request-vehicle features (else they would overwrite the runs without)
+    run_id = f"nyc_bi{bi}_ss{ss}_mc3_{'smoke' if a.smoke else f'ep{epochs}_{pre_tag}_val{val_every}'}{ff}{cand_tag}{a.tag}_s{a.seed}"  # 2026-12-03: window in the name (default 900/450 = old name)
     output_dir = loop.REPO_ROOT / "outputs" / "srl_nyc" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     for m in (TRAIN + VAL):
@@ -113,17 +119,20 @@ def main() -> None:
         gamma=trial.GAMMA, tau=trial.TAU, sigma=trial.SIGMA, num_samples=trial.NUM_SAMPLES,
         actor_clip_norm=trial.ACTOR_CLIP, critic_clip_norm=trial.CRITIC_CLIP,
         epochs=epochs, val_every_n_epochs=val_every, critic_pretrain_epochs=pretrain,
-        batch_interval=BATCH_INTERVAL, step_size=STEP_SIZE, seed=a.seed, max_cardinality=MAX_CARDINALITY,
+        batch_interval=bi, step_size=ss, seed=a.seed, max_cardinality=MAX_CARDINALITY,  # 2026-12-03: bi/ss from the CLI (default 900/450)
         use_twin_critic=True, use_actor_warmstart=False,
         actor_update_mode="buffered", actor_batch_size=trial.ACTOR_BATCH_SIZE,
         **(BUFFER_PRETRAIN_KW if a.buffer_pretrain else {}),  # 2026-11-23
     )
     wall = time.time() - t0
     out = {
-        "run_id": run_id, "train": TRAIN, "val": VAL, "batch_interval": BATCH_INTERVAL, "step_size": STEP_SIZE,
+        "run_id": run_id, "train": TRAIN, "val": VAL, "batch_interval": bi, "step_size": ss,
         "max_cardinality": MAX_CARDINALITY, "time_rule_filter": False, "rtv_timeout": 1800,
         "epochs": epochs, "critic_pretrain_epochs": pretrain,
-        "buffer_pretrain": BUFFER_PRETRAIN_KW if a.buffer_pretrain else None,  # 2026-11-23 "val_every_n_epochs": val_every, "feature_fixes": bool(a.feature_fixes), "actor_lr": actor_lr, "critic_lr": trial.CRITIC_LR,
+        "buffer_pretrain": BUFFER_PRETRAIN_KW if a.buffer_pretrain else None,  # 2026-11-23
+        # 2026-12-03: these keys were inside the comment above (never written to result.json of earlier runs) - moved onto their own lines; cand_features added
+        "val_every_n_epochs": val_every, "feature_fixes": bool(a.feature_fixes), "actor_lr": actor_lr, "critic_lr": trial.CRITIC_LR,
+        "cand_features": bool(trial.CAND_FEATURES), "num_samples": trial.NUM_SAMPLES,
         "seed": a.seed, "best_epoch": result.best_epoch, "best_val_service_rate": result.best_val_service_rate,
         "val_curve": result.val_curve, "overfit_curve": result.overfit_curve, "wall_s": round(wall, 1),
     }

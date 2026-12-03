@@ -65,7 +65,12 @@ def main() -> None:
     # 2026-11-22: no critic pretraining at all, main training starts directly with a randomly initialized critic
     # (user: "kein Critic-Pretraining, sondern gleich 10 Epochen Haupttraining", wants a faster run)
     p.add_argument("--no_pretrain", action="store_true")
+    # 2026-12-03: window override (user: SRL at 2 windows per dataset, with/without the request-vehicle features); defaults = old constants 900/450, so existing
+    # invocations and run_ids are unchanged. Features are switched by the env var SRL_CAND_FEATURES (read in srl_buffered_actor_lr_trial).
+    p.add_argument("--batch_interval", type=int, default=BATCH_INTERVAL)
+    p.add_argument("--step_size", type=int, default=STEP_SIZE)
     a = p.parse_args()
+    bi, ss = a.batch_interval, a.step_size
     if a.no_pretrain and (a.buffer_pretrain or a.pretrain_only):
         p.error("--no_pretrain cannot be combined with --buffer_pretrain / --pretrain_only")  # 2026-11-22
 
@@ -74,7 +79,8 @@ def main() -> None:
     # 2026-11-22: num_samples tag only when != 20 (default), so existing run dirs keep their names and the num_samples=10 run
     # (user: "num_samples 20 -> 10", seed 42) does not overwrite the dir of the still running num_samples=20 job 5743969
     ns_tag = "" if trial.NUM_SAMPLES == 20 else f"ns{trial.NUM_SAMPLES}_"
-    run_id = (f"sf_uniformroad_bi900_ss450_mc2_v150_featfix_split10_{'bufpre_' if a.buffer_pretrain else ''}{'nopre_' if a.no_pretrain else ''}{ns_tag}"
+    cand_tag = "cand_" if trial.CAND_FEATURES else ""  # 2026-12-03: own output folder for runs with the 5 request-vehicle features
+    run_id = (f"sf_uniformroad_bi{bi}_ss{ss}_mc2_v150_featfix_split10_{'bufpre_' if a.buffer_pretrain else ''}{'nopre_' if a.no_pretrain else ''}{cand_tag}{ns_tag}"  # 2026-12-03: window + cand in the name (default 900/450, no cand = old name)
               f"{'smoke' if a.smoke else ('pretrainonly' if a.pretrain_only else f'ep{epochs}')}_s{a.seed}")  # 2026-11-18: split10 / bufpre tags
     output_dir = loop.REPO_ROOT / "outputs" / "srl_sf_lodes" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -90,7 +96,7 @@ def main() -> None:
         gamma=trial.GAMMA, tau=trial.TAU, sigma=trial.SIGMA, num_samples=trial.NUM_SAMPLES,
         actor_clip_norm=trial.ACTOR_CLIP, critic_clip_norm=trial.CRITIC_CLIP,
         epochs=epochs, val_every_n_epochs=trial.VAL_EVERY_N_EPOCHS, critic_pretrain_epochs=pretrain,
-        batch_interval=BATCH_INTERVAL, step_size=STEP_SIZE, seed=a.seed, max_cardinality=MAX_CARDINALITY,
+        batch_interval=bi, step_size=ss, seed=a.seed, max_cardinality=MAX_CARDINALITY,  # 2026-12-03: bi/ss from the CLI (default 900/450)
         use_twin_critic=True, use_actor_warmstart=False,
         actor_update_mode="buffered", actor_batch_size=trial.ACTOR_BATCH_SIZE,
         **(dict(pretrain_mode="buffer", pretrain_instances=["all"], pretrain_collect_epochs=3, pretrain_exploration_sigma=0.2,
@@ -98,7 +104,7 @@ def main() -> None:
     )
     wall = time.time() - t0
     out = {
-        "run_id": run_id, "train": TRAIN, "val": VAL, "batch_interval": BATCH_INTERVAL, "step_size": STEP_SIZE,
+        "run_id": run_id, "train": TRAIN, "val": VAL, "batch_interval": bi, "step_size": ss, "cand_features": bool(trial.CAND_FEATURES),
         "max_cardinality": MAX_CARDINALITY, "vehicles": 150, "vehicle_starts": "uniform road nodes, start seed 42",
         "time_rule_filter": False, "return_depot": False, "rtv_timeout": 1800,
         "feature_fixes": ["FIX_CAPACITY_FEATURES", "FIX_TIME_NORMALIZATION", "FIX_FEATURE_SCALING"],
